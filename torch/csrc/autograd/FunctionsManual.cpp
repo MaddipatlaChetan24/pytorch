@@ -4742,8 +4742,24 @@ Tensor linalg_det_backward(
     // is invertible det is C^1, so if it's not invertible, we can apply a
     // perturbation to the LU decomposition and use the resulting matrix as a
     // non-singular approximation
-    auto LU_ =
-        LU + at::diag_embed(at::where(LU.diagonal(0, -2, -1) == 0., eps, 0.));
+    auto zero_pivot = LU.diagonal(0, -2, -1) == 0.;
+    auto LU_ = LU + at::diag_embed(at::where(zero_pivot, eps, 0.));
+    // If A is exactly singular, det is exactly zero, so d would be zero and so
+    // would the solution. Use the determinant of the perturbed LU for those
+    // matrices instead. The solution is then the adjugate of a matrix close to
+    // A, and the adjugate is continuous, so this gives the correct gradient.
+    auto det_P =
+        (at::arange(1, pivots.sym_size(-1) + 1, pivots.options()) != pivots)
+            .sum(-1, /*keepdim=*/false, /*dtype=*/at::kLong)
+            .fmod_(2)
+            .mul_(-2)
+            .add_(1);
+    auto det_ = at::where(
+        zero_pivot.any(-1),
+        det_P * at::prod(LU_.diagonal(0, -2, -1), /*dim=*/-1),
+        det);
+    d = at::diag_embed((grad * det_.conj()).unsqueeze(-1).expand_as(pivots))
+            .mT();
     auto use_A_T = A.is_contiguous() && !A.is_complex();
     return at::linalg_lu_solve(
         LU_, pivots, d, /*left=*/true, /*adjoint=*/!use_A_T);

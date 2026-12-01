@@ -940,6 +940,35 @@ class TestLinalg(TestCase):
             self.assertEqual(A.grad.shape, A.shape)
             self.assertEqual(A.grad, torch.zeros_like(A))
 
+        # Regression test for #206906: for an exactly singular A, the gradient
+        # is the conjugate of the cofactor matrix, also without create_graph.
+        As = (
+            [[1., 2.], [2., 4.]],
+            [[1., 0.], [0., 0.]],
+            [[1., 2., 3.], [4., 5., 6.], [7., 8., 9.]],
+            [[1., 0., 0.], [0., 2., 0.], [0., 0., 0.]],
+            [[1., 0., 0.], [0., 0., 0.], [0., 0., 0.]],
+        )
+        for A in As:
+            A = torch.tensor(A, device=device, dtype=dtype)
+            if dtype.is_complex:
+                A = A * (1 + 2j)
+            A.requires_grad_()
+            det = torch.linalg.det(A)
+            grad = torch.ones_like(det)
+            # The double backward path computes the adjugate with an SVD
+            expected, = torch.autograd.grad(det, A, grad, retain_graph=True, create_graph=True)
+            actual, = torch.autograd.grad(det, A, grad)
+            self.assertEqual(actual, expected.detach())
+
+        # Batch with a singular and a non-singular matrix
+        A = torch.stack((torch.tensor([[1., 2.], [2., 4.]]), torch.tensor([[2., 1.], [1., 3.]])))
+        A = A.to(device=device, dtype=dtype).requires_grad_()
+        det = torch.linalg.det(A)
+        actual, = torch.autograd.grad(det, A, torch.ones_like(det))
+        expected = torch.tensor([[[4., -2.], [-2., 1.]], [[3., -1.], [-1., 2.]]], device=device, dtype=dtype)
+        self.assertEqual(actual, expected)
+
     @skipIfTorchDynamo("dynamo cannot trace the functorch transforms and autograd.functional used here")
     @skipCUDAIfNoCusolver
     @skipCPUIfNoLapack
